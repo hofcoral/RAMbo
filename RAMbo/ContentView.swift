@@ -6,78 +6,130 @@
 //
 
 import SwiftUI
-import CoreData
 
 struct ContentView: View {
-    @Environment(\.managedObjectContext) private var viewContext
-
-    @FetchRequest(
-        sortDescriptors: [NSSortDescriptor(keyPath: \Item.timestamp, ascending: true)],
-        animation: .default)
-    private var items: FetchedResults<Item>
+    @EnvironmentObject private var store: ProcessStore
 
     var body: some View {
-        NavigationView {
-            List {
-                ForEach(items) { item in
-                    NavigationLink {
-                        Text("Item at \(item.timestamp!, formatter: itemFormatter)")
-                    } label: {
-                        Text(item.timestamp!, formatter: itemFormatter)
+        VStack(spacing: 0) {
+            VStack(spacing: 6) {
+                Text(store.systemSample.menuBarTitle)
+                    .font(.headline)
+                Text(store.systemSample.memorySummary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 10)
+
+            Divider()
+
+            HStack(spacing: 8) {
+                Text("Apps")
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(String(format: "%.1f%%", store.totalCPUPercent))
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .frame(width: 56, alignment: .trailing)
+                Text(store.totalMemoryFormatted)
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .frame(width: 86, alignment: .trailing)
+                Color.clear
+                    .frame(width: 14, height: 1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+
+            Divider()
+
+            if store.processes.isEmpty {
+                ContentUnavailableView(
+                    "No running apps",
+                    systemImage: "chart.bar.xaxis",
+                    description: Text("Regular macOS apps will appear here once they are running.")
+                )
+                .frame(width: 320, height: 180)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(store.processes.prefix(12))) { process in
+                            ProcessRow(process: process) {
+                                store.terminate(process)
+                            }
+                            .transition(.asymmetric(
+                                insertion: .move(edge: .bottom).combined(with: .opacity),
+                                removal: .move(edge: .top).combined(with: .opacity)
+                            ))
+                        }
                     }
+                    .padding(.vertical, 6)
                 }
-                .onDelete(perform: deleteItems)
-            }
-            .toolbar {
-                ToolbarItem {
-                    Button(action: addItem) {
-                        Label("Add Item", systemImage: "plus")
-                    }
-                }
-            }
-            Text("Select an item")
-        }
-    }
-
-    private func addItem() {
-        withAnimation {
-            let newItem = Item(context: viewContext)
-            newItem.timestamp = Date()
-
-            do {
-                try viewContext.save()
-            } catch {
-                // Replace this implementation with code to handle the error appropriately.
-                // fatalError() causes the application to generate a crash log and terminate. You should not use this function in a shipping application, although it may be useful during development.
-                let nsError = error as NSError
-                fatalError("Unresolved error \(nsError), \(nsError.userInfo)")
+                .frame(maxHeight: 420)
             }
         }
-    }
-
-    private func deleteItems(offsets: IndexSet) {
-        withAnimation {
-            offsets.map { items[$0] }.forEach(viewContext.delete)
-
-            do {
-                try viewContext.save()
-            } catch {
-                // Replace this implementation with code to handle the error appropriately.
-                // fatalError() causes the application to generate a crash log and terminate. You should not use this function in a shipping application, although it may be useful during development.
-                let nsError = error as NSError
-                fatalError("Unresolved error \(nsError), \(nsError.userInfo)")
-            }
-        }
+        .animation(.spring(response: 0.28, dampingFraction: 0.82), value: store.processes.map(\.id))
     }
 }
 
-private let itemFormatter: DateFormatter = {
-    let formatter = DateFormatter()
-    formatter.dateStyle = .short
-    formatter.timeStyle = .medium
-    return formatter
-}()
-
 #Preview {
-    ContentView().environment(\.managedObjectContext, PersistenceController.preview.container.viewContext)
+    ContentView()
+        .environmentObject(ProcessStore.preview)
+        .frame(width: 320)
+}
+
+private struct ProcessRow: View {
+    let process: AppProcess
+    let onTerminate: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(nsImage: process.icon)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 20, height: 20)
+                .cornerRadius(4)
+
+            Text(process.name)
+                .font(.system(size: 13))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Text(String(format: "%.1f%%", process.cpuPercent))
+                .font(.system(size: 12, weight: .regular, design: .monospaced))
+                .foregroundStyle(process.cpuPercent >= 80 ? .red : .primary)
+                .frame(width: 56, alignment: .trailing)
+
+            Text(process.memoryFormatted)
+                .font(.system(size: 12, weight: .regular, design: .monospaced))
+                .frame(width: 86, alignment: .trailing)
+
+            Button(action: onTerminate) {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("Quit \(process.name)")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(isHovered ? Color.white.opacity(0.06) : .clear)
+                .shadow(
+                    color: .black.opacity(isHovered ? 0.18 : 0),
+                    radius: isHovered ? 10 : 0,
+                    x: 0,
+                    y: isHovered ? 4 : 0
+                )
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.16)) {
+                isHovered = hovering
+            }
+        }
+    }
 }
